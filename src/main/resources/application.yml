@@ -1,0 +1,61 @@
+spring:
+  application:
+    name: demo-health-check
+
+  # PostgreSQL
+  datasource:
+    url: jdbc:postgresql://localhost:5432/healthcheck_db
+    username: demo
+    password: demo
+    driver-class-name: org.postgresql.Driver
+  jpa:
+    hibernate:
+      ddl-auto: validate
+    open-in-view: false
+
+  # Kafka
+  kafka:
+    bootstrap-servers: localhost:9092
+    consumer:
+      group-id: health-check-group
+      auto-offset-reset: earliest
+
+# Actuator
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health, info, metrics
+  endpoint:
+    health:
+      # Affiche le détail des checks (UP/DOWN + informations complémentaires)
+      show-details: always
+      # Affiche les composants même si UP
+      show-components: always
+      # Active les probes Kubernetes (liveness + readiness)
+      probes:
+        enabled: true
+      group:
+        # Groupe "liveness" : l'app est-elle vivante ?
+        liveness:
+          include: livenessState, diskSpace, ping
+        # Groupe "readiness" : l'app est-elle prête à recevoir du trafic ?
+        readiness:
+          include: readinessState, db, kafka
+
+# Configuration applicative custom
+app:
+  health:
+    # API externe avec health endpoint (GitHub)
+    github-api:
+      url: https://api.github.com
+    # API externe sans health endpoint
+    external-api:
+      url: https://httpbin.org/status/200
+      expected-status: 200
+    # Fichier de config obligatoire (health check custom métier)
+    config-file:
+      path: /tmp/demo-health-check/required-config.properties
+    # Topic Kafka à surveiller
+    kafka:
+      topic: demo-health-topic
