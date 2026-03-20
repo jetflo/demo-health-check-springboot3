@@ -26,6 +26,9 @@ management:
     web:
       exposure:
         include: health, info, metrics
+  info:
+    env:
+      enabled: true   # Expose les clés info.* de application.yml
   endpoint:
     health:
       # Affiche le détail des checks (UP/DOWN + informations complémentaires)
@@ -42,6 +45,12 @@ management:
         # Groupe "readiness" : l'app est-elle prête à recevoir du trafic ?
         readiness:
           include: readinessState, db, kafka
+
+# Informations statiques exposées sur /actuator/info
+info:
+  application:
+    description: "Demo Spring Boot 3 Health Checks"
+    java-version: "@java.version@"
 
 # Configuration applicative custom
 app:
