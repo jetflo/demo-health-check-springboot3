@@ -107,3 +107,10 @@ app:
     # Topic Kafka à surveiller
     kafka:
       topic: demo-health-topic
+    # API SOAP sans health endpoint (check par code retour métier)
+    soap-api:
+      # En production : remplacer par l'URL réelle du service SOAP
+      url: http://localhost:8080/mock/soap
+      # Code retour considéré comme "l'API fonctionne"
+      # Ici "01" = erreur métier attendue = le service répond correctement
+      expected-code: "01"
