@@ -39,12 +39,23 @@ management:
       probes:
         enabled: true
       group:
-        # Groupe "liveness" : l'app est-elle vivante ?
+        # ──────────────────────────────────────────────────────────────
+        # Groupes pour les probes Kubernetes
+        # ──────────────────────────────────────────────────────────────
+        # GET /actuator/health/liveness  → utilisé par livenessProbe K8s
+        # L'app est-elle vivante ? (problème interne, pas une dépendance)
         liveness:
-          include: livenessState, diskSpace, ping
-        # Groupe "readiness" : l'app est-elle prête à recevoir du trafic ?
+          include: livenessState, diskSpace, ping, jvm
+        # GET /actuator/health/readiness → utilisé par readinessProbe K8s
+        # L'app est-elle prête à recevoir du trafic ?
         readiness:
-          include: readinessState, db, kafka
+          include: readinessState, db, kafkaTopic
+        # ──────────────────────────────────────────────────────────────
+        # Groupe custom : services externes
+        # GET /actuator/health/external
+        # ──────────────────────────────────────────────────────────────
+        external:
+          include: githubApi, externalApiHttp
 
 # Informations statiques exposées sur /actuator/info
 info:
