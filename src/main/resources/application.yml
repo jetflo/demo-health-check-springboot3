@@ -57,6 +57,33 @@ management:
         external:
           include: githubApi, externalApiHttp
 
+# ─────────────────────────────────────────────────────────────
+# Resilience4j — Circuit Breaker (Health check #8)
+# ─────────────────────────────────────────────────────────────
+resilience4j:
+  circuitbreaker:
+    instances:
+      githubClient:
+        # Fenêtre glissante : on évalue les N derniers appels
+        slidingWindowSize: 5
+        # Seuil d'ouverture : si >= 50% des appels échouent → OPEN
+        failureRateThreshold: 50
+        # Temps d'attente avant de passer OPEN → HALF_OPEN
+        waitDurationInOpenState: 10s
+        # Nombre d'appels de test en état HALF_OPEN
+        permittedNumberOfCallsInHalfOpenState: 2
+        # Passage automatique OPEN → HALF_OPEN après waitDuration
+        automaticTransitionFromOpenToHalfOpenEnabled: true
+        # Expose l'état du circuit breaker dans /actuator/health ← clé !
+        registerHealthIndicator: true
+  retry:
+    instances:
+      githubClient:
+        # Nombre max de tentatives (1 initiale + 2 retries)
+        maxAttempts: 3
+        # Délai entre chaque tentative
+        waitDuration: 500ms
+
 # Informations statiques exposées sur /actuator/info
 info:
   application:
@@ -69,6 +96,7 @@ app:
     # API externe avec health endpoint (GitHub)
     github-api:
       url: https://api.github.com
+      zen-url: https://api.github.com/zen
     # API externe sans health endpoint
     external-api:
       url: https://httpbin.org/status/200
