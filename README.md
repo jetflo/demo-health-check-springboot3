@@ -6,23 +6,167 @@ Projet de démonstration des différentes stratégies de **health check** avec S
 
 Montrer comment implémenter des health checks adaptés à différents scénarios rencontrés en production :
 
-| # | Health Check | Description |
+| #  | Health Check | Classe | Description |
+|----|---|---|---|
+| 1  | **Classic** | *(natif Actuator)* | Disk space, ping, liveness/readiness |
+| 2  | **External API — health endpoint** | `GithubApiHealthIndicator` | Appel du `/` de GitHub API |
+| 3  | **External API — code HTTP** | `ExternalApiHttpHealthIndicator` | Vérification du code HTTP d'un endpoint métier |
+| 4  | **Kafka topic** | `KafkaTopicHealthIndicator` | Existence du topic dans le broker |
+| 5  | **PostgreSQL** | `DatabaseHealthIndicator` | Présence d'une donnée métier critique en base |
+| 6  | **Fichier de config** | `ConfigFileHealthIndicator` | Fichier obligatoire présent et lisible |
+| 7  | **Composite + groupes** | `JvmHealthContributor` | Heap JVM + threads, groupes liveness/readiness/external |
+| 8  | **Circuit Breaker** | *(natif Resilience4j)* | État CLOSED/OPEN/HALF_OPEN dans Actuator |
+| 9  | **API SOAP** | `SoapApiHealthIndicator` | Check par code retour dans le corps XML |
+
+---
+
+## Cours : HealthIndicator en Spring Boot
+
+### Les interfaces clés
+
+Spring Boot Actuator repose sur deux interfaces pour implémenter des health checks custom :
+
+```
+HealthIndicator                   → check simple (une seule valeur UP/DOWN)
+CompositeHealthContributor        → check agrégé (plusieurs sous-checks)
+```
+
+#### HealthIndicator
+
+L'interface à implémenter pour créer un check custom :
+
+```java
+@Component
+public class MonHealthIndicator implements HealthIndicator {
+
+    @Override
+    public Health health() {
+        // votre logique ici
+        if (toutVaBien()) {
+            return Health.up()
+                    .withDetail("clé", "valeur")
+                    .build();
+        }
+        return Health.down()
+                .withDetail("reason", "message d'erreur")
+                .build();
+    }
+}
+```
+
+**Nommage automatique** : Spring dérive la clé Actuator depuis le nom du bean.
+`GithubApiHealthIndicator` → supprime le suffixe `HealthIndicator` → clé **`githubApi`**
+
+#### CompositeHealthContributor
+
+Pour grouper plusieurs sous-checks sous une même clé parent :
+
+```java
+@Component("jvm")
+public class JvmHealthContributor implements CompositeHealthContributor {
+
+    private final Map<String, HealthContributor> contributors = Map.of(
+        "heap",    (HealthIndicator) this::checkHeap,
+        "threads", (HealthIndicator) this::checkThreads
+    );
+
+    @Override
+    public HealthContributor getContributor(String name) {
+        return contributors.get(name);
+    }
+
+    @Override
+    public Iterator<NamedContributor<HealthContributor>> iterator() {
+        return NamedContributor.iterator(contributors);
+    }
+}
+```
+
+Le statut parent est **calculé automatiquement** : si un sous-check est `DOWN`, le parent passe `DOWN`.
+
+### Les statuts disponibles
+
+| Statut | Signification | Utilisation |
 |---|---|---|
-| 1 | **Classic** | Disk space, mémoire, liveness/readiness (Actuator natif) |
-| 2 | **External API with health endpoint** | Appel du `/health` de GitHub API |
-| 3 | **External API sans health endpoint** | Vérification du code HTTP d'un endpoint métier |
-| 4 | **Kafka** | Connexion à un topic Kafka |
-| 5 | **PostgreSQL** | Connexion à la base de données |
-| 6 | **Custom métier** | Vérification d'un fichier de configuration obligatoire |
-| 7 | **Composite** | Agrégation de checks avec statuts personnalisés |
-| 8 | **Circuit Breaker** | État du circuit breaker Resilience4j |
+| `UP` | Tout va bien | Nominal |
+| `DOWN` | Problème détecté | Dépendance indisponible |
+| `OUT_OF_SERVICE` | Volontairement hors service | Maintenance |
+| `UNKNOWN` | Impossible de déterminer | État intermédiaire (ex: HALF_OPEN) |
+
+### Cycle de vie d'un health check dans Actuator
+
+```
+GET /actuator/health
+        │
+        ▼
+HealthEndpoint (Actuator)
+        │
+        ├── Collecte tous les beans HealthIndicator
+        ├── Collecte tous les CompositeHealthContributor
+        ├── Appelle chaque .health()
+        ├── Agrège les statuts (le pire statut remonte)
+        └── Retourne le résultat JSON
+```
+
+La priorité des statuts (du plus grave au moins grave) :
+```
+DOWN > OUT_OF_SERVICE > UNKNOWN > UP
+```
+
+### Groupes Actuator (probes Kubernetes)
+
+Les groupes permettent d'exposer des endpoints dédiés pour les probes K8s :
+
+```yaml
+management:
+  endpoint:
+    health:
+      group:
+        liveness:   # GET /actuator/health/liveness
+          include: livenessState, diskSpace, ping, jvm
+        readiness:  # GET /actuator/health/readiness
+          include: readinessState, db, kafka
+        external:   # GET /actuator/health/external
+          include: githubApi, externalApiHttp
+```
+
+```
+livenessProbe  → /actuator/health/liveness   (l'app est-elle vivante ?)
+readinessProbe → /actuator/health/readiness  (l'app est-elle prête ?)
+```
+
+Un seul check `DOWN` dans un groupe suffit à faire passer le groupe `DOWN`.
+
+### Bonnes pratiques
+
+**Timeout obligatoire** — un health check ne doit jamais bloquer indéfiniment :
+```java
+// RestClient : configurer SimpleClientHttpRequestFactory avec setReadTimeout()
+// AdminClient Kafka : .get(3, TimeUnit.SECONDS)
+// SOAP/XML : le timeout du RestClient s'applique
+```
+
+**Ne pas avoir d'effets de bord** — ne jamais appeler un endpoint qui écrit en base,
+envoie un email ou modifie un état. Le health check doit être idempotent et en lecture seule.
+
+**Granularité** — préférer plusieurs checks spécialisés plutôt qu'un seul check monolithique.
+En cas de DOWN, il est plus facile de diagnostiquer si chaque dépendance a son propre check.
+
+**Sécurité XML** — lors du parsing de réponses XML (SOAP), toujours désactiver les entités
+externes (XXE) via `DocumentBuilderFactory` :
+```java
+factory.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true);
+factory.setFeature("http://xml.org/sax/features/external-general-entities", false);
+```
+
+---
 
 ## Stack
 
 - Java 21
-- Spring Boot 3.x
+- Spring Boot 3.4
 - Spring Actuator
-- Spring WebFlux (WebClient)
+- Spring Web (`RestClient` — HTTP synchrone, sans WebFlux)
 - Spring Kafka
 - Spring Data JPA + PostgreSQL
 - Resilience4j
@@ -48,16 +192,33 @@ docker-compose up -d
 
 ```bash
 # Tous les health checks
-curl http://localhost:8080/actuator/health
-
-# Health check détaillé
 curl http://localhost:8080/actuator/health | jq
 
-# Liveness probe (pour Kubernetes)
-curl http://localhost:8080/actuator/health/liveness
+# Par check individuel
+curl http://localhost:8080/actuator/health/githubApi
+curl http://localhost:8080/actuator/health/kafkaTopic
+curl http://localhost:8080/actuator/health/database
+curl http://localhost:8080/actuator/health/configFile
+curl http://localhost:8080/actuator/health/soapApi
+curl http://localhost:8080/actuator/health/jvm
 
-# Readiness probe (pour Kubernetes)
+# Groupes (probes Kubernetes)
+curl http://localhost:8080/actuator/health/liveness
 curl http://localhost:8080/actuator/health/readiness
+curl http://localhost:8080/actuator/health/external
+```
+
+## Simuler un DOWN
+
+```bash
+# ConfigFile : supprimer le fichier
+rm /tmp/demo-health-check/required-config.properties
+# → remettre : mkdir -p /tmp/demo-health-check && echo "x=y" > /tmp/demo-health-check/required-config.properties
+
+# SOAP : modifier SoapMockController pour retourner code "99" au lieu de "01"
+
+# Circuit Breaker : pointer zen-url vers une URL invalide dans application.yml
+# puis appeler plusieurs fois jusqu'à atteindre failureRateThreshold
 ```
 
 ## Structure du projet
@@ -65,75 +226,22 @@ curl http://localhost:8080/actuator/health/readiness
 ```
 src/main/java/com/demo/healthcheck/
 ├── DemoHealthCheckApplication.java
-├── config/          # Configuration des beans (WebClient, Kafka, etc.)
-└── health/          # Implémentation des HealthIndicator
-    ├── GithubApiHealthIndicator.java
-    ├── ExternalApiHttpCodeHealthIndicator.java
-    ├── KafkaTopicHealthIndicator.java
-    ├── ConfigFileHealthIndicator.java
-    └── ...
+├── config/
+│   ├── RestClientConfig.java       # RestClient avec timeout (remplace WebClient/WebFlux)
+│   └── KafkaConfig.java            # AdminClient Kafka
+├── domain/
+│   └── AppMetadata.java            # Entité JPA (table app_metadata)
+├── health/
+│   ├── AppInfoContributor.java          # /actuator/info
+│   ├── GithubApiHealthIndicator.java    # HC#2 - API externe avec /health
+│   ├── ExternalApiHttpHealthIndicator.java # HC#3 - API externe sans /health
+│   ├── KafkaTopicHealthIndicator.java   # HC#4 - Topic Kafka
+│   ├── DatabaseHealthIndicator.java     # HC#5 - PostgreSQL donnée métier
+│   ├── ConfigFileHealthIndicator.java   # HC#6 - Fichier de config
+│   ├── JvmHealthContributor.java        # HC#7 - Composite (heap + threads)
+│   └── SoapApiHealthIndicator.java      # HC#9 - API SOAP
+├── mock/
+│   └── SoapMockController.java     # Mock SOAP embarqué (démo uniquement)
+└── service/
+    └── GitHubClientService.java    # HC#8 - Circuit Breaker Resilience4j
 ```
-
----
-
-Chaque health check est documenté dans sa propre section ci-dessous.
-
----
-
-## 1. Classic (Actuator natif)
-
-Spring Boot Actuator fournit nativement plusieurs health checks :
-- **diskSpace** : espace disque disponible
-- **ping** : simple ping de l'application
-- **liveness** / **readiness** : probes pour Kubernetes
-
-Aucun code custom nécessaire, tout est configuré via `application.yml`.
-
----
-
-## 2. External API with health endpoint (GitHub)
-
-Appelle l'endpoint `https://api.github.com` et vérifie que la réponse est `200 OK`.
-Utilise **WebClient** (réactif, non-bloquant).
-
----
-
-## 3. External API sans health endpoint
-
-Pour les APIs qui n'exposent pas de `/health`, on vérifie simplement qu'un endpoint métier répond avec un code HTTP attendu.
-Exemple : `https://httpbin.org/status/200`.
-
----
-
-## 4. Kafka Topic Health Check
-
-Vérifie que le broker Kafka est joignable et que le topic configuré existe.
-L'infrastructure Kafka est fournie via `docker-compose.yml`.
-
----
-
-## 5. PostgreSQL Health Check
-
-Spring Boot Actuator fournit un `DataSourceHealthIndicator` natif.
-PostgreSQL est fourni via `docker-compose.yml`.
-
----
-
-## 6. Custom Métier — Config File
-
-Exemple de health check purement applicatif : vérifie qu'un fichier de configuration obligatoire est présent sur le filesystem.
-Simule un cas réel où l'absence d'un fichier rendrait l'application non fonctionnelle.
-
----
-
-## 7. Composite Health Check
-
-Regroupe plusieurs health checks sous un même nom avec des règles d'agrégation personnalisées.
-Utile pour exposer un check "database" qui agrège la datasource et un check custom.
-
----
-
-## 8. Circuit Breaker — Resilience4j
-
-Expose l'état du circuit breaker Resilience4j (CLOSED / OPEN / HALF_OPEN) comme health check.
-Permet à l'infrastructure (load balancer, Kubernetes) de réagir automatiquement aux dégradations.
